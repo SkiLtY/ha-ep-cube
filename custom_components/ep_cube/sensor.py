@@ -37,7 +37,7 @@ from .coordinator import (
     EPCubePriceCoordinator,
     EPCubeStatsCoordinator,
 )
-from .tou_schedule import BAND_NONE, BANDS, band_at, next_change, period_rows
+from .tou_schedule import BAND_NONE, BANDS, band_at, day_set_name, next_change, period_rows
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1299,6 +1299,11 @@ class EPCubeTouScheduleSensor(EPCubeSensor):
         now = dt_util.now()
         attrs: dict[str, Any] = {
             "periods": period_rows(schedule),
+            # Which weekdays (1 = Monday ... 7 = Sunday) each set covers: the owner
+            # picks them in the app, so they are not always Monday to Friday.
+            "work_days": sorted(schedule.work_days.days),
+            "non_work_days": sorted(schedule.non_work_days.days),
+            "today": day_set_name(schedule, now.isoweekday()),
             "clock_change_set": schedule.dst_active,
             "schedule_in_use": self.coordinator.data.operating_mode == OPERATING_MODE_TOU,
         }

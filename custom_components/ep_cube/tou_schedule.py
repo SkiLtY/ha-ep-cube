@@ -28,6 +28,9 @@ _LIST_KEYS = {
     BAND_PEAK: "peakTimeList",
 }
 _DAY_MINUTES = 24 * 60
+# The app ends a day's last slot at 23:59, not 24:00; read literally, the last
+# minute of every day would have no band.
+_APP_END_OF_DAY = _DAY_MINUTES - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +93,8 @@ def parse_slot(band: str, raw: Any) -> TouSlot | None:
     start, end = _minutes(parts[0]), _minutes(parts[1])
     if start is None or end is None:
         return None
+    if end == _APP_END_OF_DAY:
+        end = _DAY_MINUTES
     price: float | None = None
     if len(parts) >= 3:
         try:
@@ -205,6 +210,22 @@ def next_change(schedule: TouSchedule, when: datetime) -> tuple[datetime, str] |
     return None
 
 
+def _clock(minute: int) -> str:
+    """Minutes after midnight as HH:MM; the end of the day shows as 23:59, as in the app."""
+    if minute >= _DAY_MINUTES:
+        minute = _APP_END_OF_DAY
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def day_set_name(schedule: TouSchedule, weekday: int) -> str | None:
+    """`work_days` or `non_work_days` for an ISO weekday, or None if no set claims it."""
+    if weekday in schedule.work_days.days:
+        return "work_days"
+    if weekday in schedule.non_work_days.days:
+        return "non_work_days"
+    return None
+
+
 def period_rows(schedule: TouSchedule) -> list[dict[str, Any]]:
     """The slots as plain rows for sensor attributes."""
     rows: list[dict[str, Any]] = []
@@ -214,8 +235,8 @@ def period_rows(schedule: TouSchedule) -> list[dict[str, Any]]:
                 {
                     "days": group,
                     "band": slot.band,
-                    "start": f"{slot.start // 60:02d}:{slot.start % 60:02d}",
-                    "end": f"{(slot.end % _DAY_MINUTES) // 60:02d}:{slot.end % 60:02d}",
+                    "start": _clock(slot.start),
+                    "end": _clock(slot.end),
                     "price": slot.price,
                 }
             )

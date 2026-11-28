@@ -60,6 +60,12 @@ class TestParse:
     def test_a_malformed_slot_is_skipped(self, raw):
         assert parse_slot(BAND_PEAK, raw) is None
 
+    def test_the_apps_2359_end_runs_to_midnight(self):
+        # issue #26: the app ends the day's last slot at 23:59; read literally the
+        # band went to none for the last minute of every day.
+        slot = parse_slot(BAND_OFF_PEAK, "23:35_23:59_0.1")
+        assert (slot.start, slot.end, slot.wraps) == (1415, 1440, False)
+
     def test_a_missing_price_is_allowed(self):
         assert parse_slot(BAND_PEAK, "10:00_11:00").price is None
 
@@ -130,6 +136,20 @@ class TestBandAt:
         assert band_at(schedule, _at(6, 2, 0)).band == BAND_OFF_PEAK
         # Sunday morning follows Saturday, which has no slot.
         assert band_at(schedule, _at(7, 2, 0)) is None
+
+    def test_the_reporters_schedule_has_no_gap_at_midnight(self):
+        # issue #26: off-peak 00:00-05:30 and 23:35-23:59, peak 05:30-23:35.
+        schedule = parse_schedule(_mode(
+            offPeakTimeList=["00:00_05:30_", "23:35_23:59_"],
+            midPeakTimeList=[],
+            peakTimeList=["05:30_23:35_"],
+        ))
+        for hour, minute, band in ((23, 34, BAND_PEAK), (23, 35, BAND_OFF_PEAK),
+                                   (23, 59, BAND_OFF_PEAK), (0, 0, BAND_OFF_PEAK)):
+            assert band_at(schedule, _at(2, hour, minute)).band == band
+        assert next_change(schedule, _at(2, 23, 40))[1] == BAND_PEAK   # at 05:30, not none
+        ends = {row["end"] for row in period_rows(schedule)}
+        assert "23:59" in ends   # shown as the app shows it
 
     def test_an_end_of_day_slot_runs_to_midnight(self):
         schedule = parse_schedule(
@@ -208,6 +228,9 @@ class TestSensor:
         assert attrs["clock_change_set"] is False
         assert attrs["current_price"] == 0.4
         assert attrs["next_band"] == BAND_NONE
+        assert attrs["work_days"] == [1, 2, 3, 4, 5]
+        assert attrs["non_work_days"] == [6, 7]
+        assert attrs["today"] == "work_days"   # 23 Nov 2026 is a Monday
         assert {p["band"] for p in attrs["periods"]} == {BAND_OFF_PEAK, BAND_MID_PEAK, BAND_PEAK}
 
     async def test_it_is_unavailable_when_the_cloud_sends_no_schedule(
