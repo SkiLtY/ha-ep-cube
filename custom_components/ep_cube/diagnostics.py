@@ -10,13 +10,12 @@ Read-only: it makes one `getSwitchMode` GET, the same call the integration polls
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.loader import IntegrationNotFound, async_get_integration
 
 from .api import FORCED_SLOT_KEYS, EPCubeError, build_switch_mode_payload
 from .const import (
@@ -71,12 +70,13 @@ def keys_not_written_back(raw: dict[str, Any]) -> list[str]:
     return sorted(set(raw) - _written_keys() - _READ_ONLY)
 
 
-def _version() -> str | None:
+async def _version(hass: HomeAssistant) -> str | None:
+    """The installed version, from Home Assistant's loader (no file read in the loop)."""
     try:
-        manifest = Path(__file__).with_name("manifest.json")
-        return json.loads(manifest.read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError):
+        integration = await async_get_integration(hass, DOMAIN)
+    except IntegrationNotFound:
         return None
+    return str(integration.version) if integration.version else None
 
 
 async def async_get_config_entry_diagnostics(
@@ -88,7 +88,7 @@ async def async_get_config_entry_diagnostics(
     shim = data.get("shim")
 
     result: dict[str, Any] = {
-        "integration_version": _version(),
+        "integration_version": await _version(hass),
         "entry": {
             "data": async_redact_data(dict(entry.data), _REDACT_ENTRY),
             "options": dict(entry.options),

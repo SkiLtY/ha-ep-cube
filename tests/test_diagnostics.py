@@ -3,7 +3,7 @@ schedule rewrite would drop (issue #27)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -30,6 +30,16 @@ def _entry():
     )
 
 
+@pytest.fixture(autouse=True)
+def _loader():
+    """The version comes from Home Assistant's loader, not a file read in the loop."""
+    with patch(
+        "custom_components.ep_cube.diagnostics.async_get_integration",
+        AsyncMock(return_value=SimpleNamespace(version="9.9.9")),
+    ) as loader:
+        yield loader
+
+
 def _hass(client, shim=None):
     hass = MagicMock()
     hass.data = {DOMAIN: {"abc": {"client": client, "shim": shim}}}
@@ -52,6 +62,23 @@ class TestKeysNotWrittenBack:
 
 
 class TestDiagnostics:
+    @pytest.mark.asyncio
+    async def test_version_comes_from_the_loader(self, get_switch_mode):
+        client = MagicMock()
+        client.get_switch_mode = AsyncMock(return_value=get_switch_mode)
+        result = await async_get_config_entry_diagnostics(_hass(client), _entry())
+        assert result["integration_version"] == "9.9.9"
+
+    @pytest.mark.asyncio
+    async def test_unknown_integration_gives_no_version(self, get_switch_mode, _loader):
+        from homeassistant.loader import IntegrationNotFound
+
+        _loader.side_effect = IntegrationNotFound(DOMAIN)
+        client = MagicMock()
+        client.get_switch_mode = AsyncMock(return_value=get_switch_mode)
+        result = await async_get_config_entry_diagnostics(_hass(client), _entry())
+        assert result["integration_version"] is None
+
     @pytest.mark.asyncio
     async def test_redacts_credentials_and_serials(self, get_switch_mode):
         client = MagicMock()
