@@ -160,15 +160,21 @@ class TestWriting:
             assert state.attributes["max"] < 999.99
 
 class TestPredbatGate:
-    @pytest.mark.parametrize("state", ["off", "unavailable"])
+    @pytest.mark.parametrize(
+        ("state", "message"),
+        [
+            ("off", "Predbat is controlling this cube"),
+            ("unavailable", "Predbat isn't reporting its state"),
+        ],
+    )
     async def test_refused_while_predbat_is_in_control(
-        self, hass, setup_integration, fake_client, dynamic_live, state
+        self, hass, setup_integration, fake_client, dynamic_live, state, message
     ):
         await _set_dynamic(hass, setup_integration, fake_client, 18.5, 30.0)
         fake_client.get_switch_mode.return_value = dynamic_live
         hass.states.async_set("switch.predbat_set_read_only", state)
         writes = fake_client.switch_mode.await_count
-        with pytest.raises(HomeAssistantError, match="Predbat is controlling this cube"):
+        with pytest.raises(HomeAssistantError, match=message):
             await _write(hass, _entity(hass, setup_integration, "dynamic_buy_below_set"), 10.0)
         assert fake_client.switch_mode.await_count == writes
 

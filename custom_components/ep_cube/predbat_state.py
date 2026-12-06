@@ -425,8 +425,18 @@ def ensure_predbat_not_in_control(hass: HomeAssistant, action: str) -> None:
     Call this first in any new user-facing control service. Stop/cancel services
     must not call it, so a running override can always be ended."""
     if predbat_controls_cube(hass):
+        switch = hass.states.get(PREDBAT_READ_ONLY_SWITCH)
+        if switch is None or switch.state in ("unavailable", "unknown"):
+            # Predbat was seen recently but is not publishing (crashed, or still
+            # starting after a restart): say so, the read-only switch cannot be used.
+            raise HomeAssistantError(
+                f"Predbat isn't reporting its state ({PREDBAT_READ_ONLY_SWITCH} is "
+                f"missing or unavailable), so {action} was refused rather than risk "
+                f"it being replaced by Predbat's plan. Check that the Predbat add-on "
+                f"is running and restart it if not."
+            )
         raise HomeAssistantError(
-            f"Predbat is controlling this cube (or has not reported its state yet), so "
+            f"Predbat is controlling this cube, so "
             f"{action} would be replaced by its plan. Put Predbat in read-only mode "
             f"({PREDBAT_READ_ONLY_SWITCH}) or use Predbat instead."
         )

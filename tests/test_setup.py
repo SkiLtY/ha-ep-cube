@@ -817,7 +817,7 @@ class TestForceExportService:
         from homeassistant.exceptions import HomeAssistantError
 
         hass.states.async_set("switch.predbat_set_read_only", switch_state)
-        with pytest.raises(HomeAssistantError, match="Predbat is controlling this cube"):
+        with pytest.raises(HomeAssistantError, match="Predbat isn't reporting its state"):
             await hass.services.async_call(
                 DOMAIN, "force_export", {"duration_minutes": 20, "reserve_pct": 55}, blocking=True
             )
@@ -830,7 +830,7 @@ class TestForceExportService:
 
         presence = hass.data[PREDBAT_PRESENCE_KEY]
         presence.last_seen = dt_util.utcnow() - timedelta(minutes=30)
-        with pytest.raises(HomeAssistantError, match="Predbat is controlling this cube"):
+        with pytest.raises(HomeAssistantError, match="Predbat isn't reporting its state"):
             await hass.services.async_call(
                 DOMAIN, "force_export", {"duration_minutes": 20, "reserve_pct": 55}, blocking=True
             )
