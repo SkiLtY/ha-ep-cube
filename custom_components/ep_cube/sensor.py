@@ -37,7 +37,15 @@ from .coordinator import (
     EPCubePriceCoordinator,
     EPCubeStatsCoordinator,
 )
-from .tou_schedule import BAND_NONE, BANDS, band_at, day_set_name, next_change, period_rows
+from .tou_schedule import (
+    BAND_NONE,
+    BANDS,
+    band_at,
+    day_set_name,
+    forced_rows,
+    next_change,
+    period_rows,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1299,6 +1307,9 @@ class EPCubeTouScheduleSensor(EPCubeSensor):
         now = dt_util.now()
         attrs: dict[str, Any] = {
             "periods": period_rows(schedule),
+            # Forced charge / discharge slots set in the app (firmware V1.3.8 and
+            # later). They are not bands, so they stay out of `periods` and the state.
+            "forced_periods": forced_rows(schedule),
             # Which weekdays (1 = Monday ... 7 = Sunday) each set covers: the owner
             # picks them in the app, so they are not always Monday to Friday.
             "work_days": sorted(schedule.work_days.days),

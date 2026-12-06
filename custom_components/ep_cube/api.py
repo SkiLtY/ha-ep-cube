@@ -328,6 +328,21 @@ def device_capacity_kwh(device: dict[str, Any]) -> tuple[float, bool]:
 # ----------------------------------------------------------------------
 # Slot string + switchMode payload builder
 # ----------------------------------------------------------------------
+# getSwitchMode lists of forced charge / forced discharge slots (firmware V1.3.8
+# and later; empty on older firmware). Work days, non-work days, and the same two
+# for the clock-change set.
+FORCED_SLOT_KEYS = (
+    "forcedChargeTimeList",
+    "forcedChargeTimeListNonWorkDay",
+    "forcedDischargeTimeList",
+    "forcedDischargeTimeListNonWorkDay",
+    "dayLightForcedChargeTimeList",
+    "dayLightForcedChargeTimeListNonWorkDay",
+    "dayLightForcedDischargeTimeList",
+    "dayLightForcedDischargeTimeListNonWorkDay",
+)
+
+
 def build_slot(start_hhmm: str, end_hhmm: str, price: float) -> str:
     """Build a single TOU slot wire-string."""
     return f"{start_hhmm}_{end_hhmm}_{price:.2f}"
@@ -474,9 +489,25 @@ def payload_from_switch_mode_read(
         dynamic_charge_price=_float_or_none(read_state.get("dynamicChargePrice")),
         dynamic_discharge_price=_float_or_none(read_state.get("dynamicDischargePrice")),
     )
+    _carry_forced_slots(payload, read_state)
     if overrides:
         payload.update(overrides)
     return payload
+
+
+def _carry_forced_slots(payload: dict[str, Any], read_state: dict[str, Any]) -> None:
+    """Copy the cube's forced charge / forced discharge slots into a write.
+
+    Firmware V1.3.8 lets the app add forced slots to the Time of Use schedule, in
+    these flat lists (a slot is `"22:30_23:29_0|10|7.6"`: start, end, then
+    `price|SoC|power`). A write built only from the off/mid/peak lists deleted
+    them (issue #27). They are copied exactly as read, and only when non-empty,
+    so a cube without forced slots gets the same body as before.
+    """
+    for key in FORCED_SLOT_KEYS:
+        slots = read_state.get(key)
+        if isinstance(slots, (list, tuple)) and slots:
+            payload[key] = [str(slot) for slot in slots]
 
 
 def _flag_or_none(value: Any) -> bool | None:

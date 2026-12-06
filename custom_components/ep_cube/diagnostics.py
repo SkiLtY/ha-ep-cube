@@ -18,7 +18,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .api import EPCubeError, build_switch_mode_payload
+from .api import FORCED_SLOT_KEYS, EPCubeError, build_switch_mode_payload
 from .const import (
     CONF_BEARER_TOKEN,
     CONF_DEV_ID,
@@ -39,7 +39,7 @@ _REDACT_WORDS = ("token", "password", "email", "serial")
 
 # getSwitchMode keys the integration reads or writes back, besides the ones the
 # payload builder always sends. Anything else is a key it would drop on a write.
-_KNOWN_EXTRA = {"dynamicChargePrice", "dynamicDischargePrice"}
+_KNOWN_EXTRA = {"dynamicChargePrice", "dynamicDischargePrice", *FORCED_SLOT_KEYS}
 # Read-only status the cloud sends that is not meant to be written back.
 _READ_ONLY = {"devId", "existsSg", "evChargerReserveSoc"}
 

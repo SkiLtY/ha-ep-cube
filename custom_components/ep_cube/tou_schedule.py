@@ -46,6 +46,35 @@ class TouSlot:
         return self.end <= self.start and not (self.start == 0 and self.end == _DAY_MINUTES)
 
 
+FORCED_CHARGE = "forced_charge"
+FORCED_DISCHARGE = "forced_discharge"
+
+# (kind, days group, wire key) for the forced slot lists (firmware V1.3.8 and later).
+# The clock-change set carries a `dayLight` prefix, like the three bands.
+_FORCED_KEYS = (
+    (FORCED_CHARGE, "work_days", "forcedChargeTimeList"),
+    (FORCED_CHARGE, "non_work_days", "forcedChargeTimeListNonWorkDay"),
+    (FORCED_DISCHARGE, "work_days", "forcedDischargeTimeList"),
+    (FORCED_DISCHARGE, "non_work_days", "forcedDischargeTimeListNonWorkDay"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ForcedSlot:
+    """A forced charge or forced discharge slot set in the app.
+
+    The wire string is `"22:30_23:29_0|10|7.6"`: start, end, then `price|SoC|power`
+    (power in kW; for a discharge the SoC is where it stops).
+    """
+
+    kind: str
+    days: str    # work_days or non_work_days
+    start: int   # minutes after midnight
+    end: int
+    soc: float | None
+    power_kw: float | None
+
+
 @dataclass(frozen=True, slots=True)
 class TouDaySet:
     """The slots that apply on a set of weekdays."""
@@ -59,6 +88,7 @@ class TouSchedule:
     work_days: TouDaySet
     non_work_days: TouDaySet
     dst_active: bool
+    forced: tuple[ForcedSlot, ...] = ()
 
     def day_set(self, weekday: int) -> TouDaySet | None:
         """The set for an ISO weekday (1 = Monday), or None if no set claims it."""
@@ -129,6 +159,45 @@ def _slots(mode: dict[str, Any], prefix: str, suffix: str) -> tuple[TouSlot, ...
     return tuple(out)
 
 
+def _number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_forced_slot(kind: str, days: str, raw: Any) -> ForcedSlot | None:
+    """Parse one `"HH:MM_HH:MM_price|soc|power"` string; None if it is not in that shape."""
+    if not isinstance(raw, str):
+        return None
+    parts = raw.split("_")
+    if len(parts) < 2:
+        return None
+    start, end = _minutes(parts[0]), _minutes(parts[1])
+    if start is None or end is None:
+        return None
+    if end == _APP_END_OF_DAY:
+        end = _DAY_MINUTES
+    soc = power = None
+    if len(parts) >= 3:
+        fields = parts[2].split("|")
+        if len(fields) >= 3:
+            soc, power = _number(fields[1]), _number(fields[2])
+    return ForcedSlot(kind=kind, days=days, start=start, end=end, soc=soc, power_kw=power)
+
+
+def _forced_slots(mode: dict[str, Any], prefix: str) -> tuple[ForcedSlot, ...]:
+    out: list[ForcedSlot] = []
+    for kind, days, key in _FORCED_KEYS:
+        name = key if not prefix else prefix + key[0].upper() + key[1:]
+        for raw in mode.get(name) or ():
+            slot = parse_forced_slot(kind, days, raw)
+            if slot is not None:
+                out.append(slot)
+    out.sort(key=lambda s: (s.days, s.start, s.end, s.kind))
+    return tuple(out)
+
+
 def parse_schedule(mode: dict[str, Any]) -> TouSchedule | None:
     """Build the schedule from a getSwitchMode payload; None if it carries none.
 
@@ -149,7 +218,12 @@ def parse_schedule(mode: dict[str, Any]) -> TouSchedule | None:
         days=_days(mode.get("dayLightActiveWeekNonWorkDay" if dst else "activeWeekNonWorkDay")),
         slots=_slots(mode, prefix, "NonWorkDay"),
     )
-    return TouSchedule(work_days=work, non_work_days=non_work, dst_active=dst)
+    return TouSchedule(
+        work_days=work,
+        non_work_days=non_work,
+        dst_active=dst,
+        forced=_forced_slots(mode, prefix),
+    )
 
 
 def _slot_covers(slot: TouSlot, minute: int, *, same_day: bool) -> bool:
@@ -224,6 +298,21 @@ def day_set_name(schedule: TouSchedule, weekday: int) -> str | None:
     if weekday in schedule.non_work_days.days:
         return "non_work_days"
     return None
+
+
+def forced_rows(schedule: TouSchedule) -> list[dict[str, Any]]:
+    """The forced charge / discharge slots as plain rows for sensor attributes."""
+    return [
+        {
+            "days": slot.days,
+            "type": slot.kind,
+            "start": _clock(slot.start),
+            "end": _clock(slot.end),
+            "soc": slot.soc,
+            "power_kw": slot.power_kw,
+        }
+        for slot in schedule.forced
+    ]
 
 
 def period_rows(schedule: TouSchedule) -> list[dict[str, Any]]:
