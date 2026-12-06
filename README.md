@@ -387,6 +387,7 @@ This stack uses **HA Container** (lightweight, no Supervisor). HA Container cann
 | **v1.8.4** | ✅ | **Download diagnostics** — the device page can now download the cube's raw Time of Use settings, with your login and serial numbers removed, for bug reports ([#27](https://github.com/SkiLtY/ha-ep-cube/issues/27)). See [release notes](docs/RELEASE_NOTES_v1.8.4.md). |
 | **v1.8.5** | ✅ | **Forced charge and discharge slots are kept** — on firmware V1.3.8, slots added in the app are no longer deleted when the integration returns the cube to Time of Use, and `sensor.ep_cube_tou_schedule` lists them in `forced_periods` ([#27](https://github.com/SkiLtY/ha-ep-cube/issues/27)). See [release notes](docs/RELEASE_NOTES_v1.8.5.md). |
 | **v1.8.6** | ✅ | **Clearer message when Predbat isn't reporting** — the force services now say Predbat isn't reporting (and to check it's running) instead of "Predbat is controlling this cube" when its read-only switch is missing or unavailable ([#28](https://github.com/SkiLtY/ha-ep-cube/issues/28)). See [release notes](docs/RELEASE_NOTES_v1.8.6.md). |
+| **v1.8.7** | ✅ | **No blocking-call warning from Download diagnostics** — the diagnostics file takes the version from Home Assistant instead of reading `manifest.json` inside the event loop. See [release notes](docs/RELEASE_NOTES_v1.8.7.md). |
 
 The full backlog, including the dashboard and Predbat-history ideas, is in the [issues](https://github.com/SkiLtY/ha-ep-cube/issues).
 
