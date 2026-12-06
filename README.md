@@ -384,6 +384,7 @@ This stack uses **HA Container** (lightweight, no Supervisor). HA Container cann
 | **v1.8.1** | ✅ | **Time of Use schedule sensor** — read-only `sensor.ep_cube_tou_schedule` shows which band is running now, the next change and every slot the cube holds ([#26](https://github.com/SkiLtY/ha-ep-cube/issues/26)). See [release notes](docs/RELEASE_NOTES_v1.8.1.md). |
 | **v1.8.2** | ✅ | **Retry a failed revert** — the `charge_stop` and `discharge_stop` services now arm a bounded retry when restoring the cube's mode fails, as the end-of-window timer already did. See [release notes](docs/RELEASE_NOTES_v1.8.2.md). |
 | **v1.8.3** | ✅ | **TOU schedule sensor fixes** — no more one-minute `none` at midnight when the app ends the day at 23:59, and new `work_days`, `non_work_days` and `today` attributes ([#26](https://github.com/SkiLtY/ha-ep-cube/issues/26)). Also a price-triggered export example package for owners without Predbat. See [release notes](docs/RELEASE_NOTES_v1.8.3.md). |
+| **v1.8.4** | ✅ | **Download diagnostics** — the device page can now download the cube's raw Time of Use settings, with your login and serial numbers removed, for bug reports ([#27](https://github.com/SkiLtY/ha-ep-cube/issues/27)). See [release notes](docs/RELEASE_NOTES_v1.8.4.md). |
 
 The full backlog, including the dashboard and Predbat-history ideas, is in the [issues](https://github.com/SkiLtY/ha-ep-cube/issues).
 
