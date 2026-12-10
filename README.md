@@ -3,7 +3,7 @@
 # ☀️ EP Cube Integration ☀️
 
 **Home Assistant integration for the Canadian Solar EP Cube residential battery**
-*with a Predbat-compatible shim for Octopus Agile tariff optimisation*
+*monitor it, force a charge or export, and let Predbat optimise it against your tariff*
 
 [![HA Version](https://img.shields.io/badge/Home%20Assistant-2026.3%2B-41BDF5?logo=home-assistant&logoColor=white)](https://www.home-assistant.io/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://python.org)
@@ -13,11 +13,6 @@
 [![HACS](https://img.shields.io/badge/HACS-Default-41BDF5?logo=home-assistant&logoColor=white)](https://hacs.xyz)
 
 </div>
-
----
-
-> [!NOTE]
-> **v1.2 renamed `sensor.ep_cube_self_consumption` → `sensor.ep_cube_self_sufficiency`** to fix a long-standing mislabel — the cube's `selfHelpRate` field reports self-sufficiency (% of load met from own generation), not self-consumption (% of generation used onsite). The underlying `unique_id` is preserved, so existing dashboards, automations and Energy Dashboard wiring keep working unchanged; only the display name updates. Fresh installs get the corrected `sensor.ep_cube_self_sufficiency` slug. v1.2 also adds 4 derived percentage sensors (today + yesterday × self-consumption / self-sufficiency) for symmetry with the Energy Dashboard's today / yesterday cards.
 
 ---
 
@@ -33,12 +28,15 @@
 
 ## ✨ What You Get
 
-- 🔋 **41 sensors + 5 control entities** (plus EV charger power + EV energy today when the cube reports an EV charger) surfacing every cube state — SoC, power flow, instant KPIs, mode, reserves, daily / yesterday / monthly / yearly energy, self-consumption + sufficiency %, lifetime stats
-- ⚡ **Predbat shim** translates rate-based commands into the cube's TOU model — full **Octopus Agile** optimisation, no manual scheduling
+- 🔋 **Sensors for every cube state** — battery, power flow, energy by day / month / year / lifetime, per-string solar, Time of Use schedule, battery cycles and warranty, plus EV charger power and energy when the cube reports a charger
+- 🎛️ **Controls** — operating mode, reserves and Dynamic tariff prices from Home Assistant
+- ⏱️ **Force a charge or an export**, no Predbat needed — a service call with a duration, and the cube goes back to its previous mode afterwards
+- ⚡ **Predbat shim** — translates Predbat's plan into the cube's modes and schedule, for automatic optimisation against tariffs such as **Octopus Agile**
 - 🎨 **Drop-in animated dashboard** mirroring the EP Cube mobile app — power flow, mode picker, mode-specific control cards
 - 🌍 **Multi-region** — EU live, US/JP/Other supported via config-flow region picker
 - 🔐 **One-time email + password setup** with silent re-auth on token expiry — no JSESSIONID-paste UX, no recurring auth chores
-- 🧪 **197-test pytest suite + CI** on every PR
+- 🩺 **Download diagnostics** for bug reports, with your login and serial numbers removed
+- 🧪 **Automated test suite + CI** on every PR
 
 ---
 
@@ -48,14 +46,11 @@
 
 HACS → search for *Canadian Solar EP Cube* → Download → restart Home Assistant when prompted.
 
-> [!NOTE]
-> Newly added to the HACS Default store — it can take up to 8 hours from repository merge for a fresh listing to appear in the store search. If it's not there yet, add via HACS → ⋮ → *Custom repositories* → `https://github.com/SkiLtY/ha-ep-cube` as *Integration* as an interim path.
-
 **2. Add the integration**
 
 Settings → *Devices & services* → *Add integration* → search **Canadian Solar EP Cube** → enter your **region**, the **email + password** for the EP Cube mobile app, and submit.
 
-The integration runs the captcha-solving login flow, fetches your device list, and registers 41 sensors + 5 control entities under one device.
+The integration runs the captcha-solving login flow, fetches your device list, and registers all its entities under one device. Optional behaviour is set afterwards: see [Configure options](#-configure-options).
 
 <details>
 <summary>Manual install (without HACS, or for pre-release testing)</summary>
@@ -73,10 +68,10 @@ Restart HA, then continue from step 2 above.
 
 > [!TIP]
 > **Want Predbat / Octopus Agile optimisation too?** After the integration is live, also:
-> 1. Copy `examples/ha_config/` into your HA config dir (or merge into your existing `configuration.yaml`) — adds Riemann-integrated daily-kWh sensors for the HA Energy Dashboard.
+> 1. Copy `examples/ha_config/` into your HA config dir (or merge into your existing `configuration.yaml`) — adds the daily-kWh sensors and rate helpers Predbat needs.
 > 2. Install Predbat via the [`nipar44/predbat_addon` Docker container](https://github.com/nipar44/predbat_addon). Full runbook in [docs/PREDBAT.md](docs/PREDBAT.md).
 >
-> **Want the animated power-flow dashboard?** See [Dashboard](#-dashboard) — one HACS frontend card + one paste of `dashboards/ep_cube.yaml`.
+> **Want the animated power-flow dashboard?** See [Dashboard](#-dashboard) — a few HACS frontend cards + one paste of `dashboards/ep_cube.yaml`.
 
 ---
 
@@ -93,28 +88,51 @@ Restart HA, then continue from step 2 above.
 
 ## 📡 Sensors
 
-47 sensors, all grouped under one device per EP Cube:
+All grouped under one device per EP Cube. Names are the entity IDs without the `sensor.ep_cube_` prefix, as a new English-language install creates them; older installs keep the IDs they started with.
 
 | Group | Sensors |
 |-------|---------|
-| **Battery** | `battery_soc` · `battery_soc_kwh` · `battery_capacity_kwh` · `battery_power` · `battery_charge_today` · `battery_discharge_today` |
+| **Battery** | `battery_soc` · `battery_energy` (kWh stored) · `battery_capacity` · `battery_power` · `battery_charged_today` · `battery_discharged_today` |
+| **Battery life** | `battery_discharged_lifetime` · `battery_cycles_estimated` · `warranty_end_date` |
 | **Power flow** | `grid_power` · `solar_power` · `load_power` |
-| **Right now** | `instant_self_consumption_pct` · `instant_self_sufficiency_pct` · `instant_grid_flow_w` |
-| **Daily energy (kWh)** | `solar_today` · `backup_today` · `grid_import_today` · `grid_export_today` · `solar_dc_today` · `solar_ac_today` |
-| **Yesterday energy (kWh)** | `solar_yesterday` · `backup_yesterday` · `grid_import_yesterday` · `grid_export_yesterday` |
-| **Monthly energy (kWh)** | `solar_month` · `backup_month` · `grid_import_month` · `grid_export_month` |
-| **Yearly energy (kWh)** | `solar_year` · `backup_year` · `grid_import_year` · `grid_export_year` |
-| **Lifetime energy (kWh)** | `solar_total` · `backup_total` · `grid_import_total` · `grid_export_total` (state class `total_increasing`, for the Energy dashboard; they keep the cloud's lifetime figure across restarts; a glitch is ignored but a genuine new count is followed) |
-| **Efficiency (%)** | `self_sufficiency_pct` · `self_sufficiency_today` · `self_sufficiency_yesterday` · `self_consumption_today` · `self_consumption_yesterday` |
-| **Mode + reserve** | `operating_mode` · `reserve_soc` · `dynamic_buy_below` · `dynamic_sell_above` (only while the cube is in Dynamic mode) |
-| **Eco (the app's estimates)** | `coal_today` · `coal_year` · `trees_today` · `trees_year` |
-| **Lifetime / KPI** | `earning_yesterday` · `grid_outage_count` · `off_grid_seconds` · `winter_protect` |
+| **Solar strings** | `pv1_power` · `pv1_voltage` · `pv1_current`, and the same for `pv2` to `pv4` (3 and 4 are off by default) |
+| **EV charger** | `ev_charger_power` · `ev_charger_today` (only when the cube reports a charger) |
+| **Right now** | `self_consumption_right_now` · `self_sufficiency_right_now` · `grid_flow_right_now` |
+| **Today (kWh)** | `solar_today` · `solar_dc_today` · `solar_ac_today` · `backup_loads_today` · `grid_import_today` · `grid_export_today` · `grid_net_today` |
+| **Yesterday (kWh)** | `solar_yesterday` · `backup_loads_yesterday` · `grid_import_yesterday` · `grid_export_yesterday` · `grid_net_yesterday` |
+| **This month (kWh)** | `solar_this_month` · `backup_loads_this_month` · `grid_import_this_month` · `grid_export_this_month` |
+| **This year (kWh)** | `solar_this_year` · `backup_loads_this_year` · `grid_import_this_year` · `grid_export_this_year` |
+| **Lifetime (kWh)** | `solar_lifetime` · `backup_loads_lifetime` · `grid_import_lifetime` · `grid_export_lifetime` (for the Energy dashboard; they keep the cloud's lifetime figure across restarts; a glitch is ignored but a genuine new count is followed) |
+| **Efficiency (%)** | `self_sufficiency` · `self_sufficiency_today` · `self_sufficiency_yesterday` · `self_consumption_today` · `self_consumption_yesterday` |
+| **Mode + reserve** | `operating_mode` · `reserve_soc` · `reserve_your_setting` · `charge_limit_soc` · `winter_mode` · `winter_protect_soc` |
+| **Time of Use** | `tou_schedule` — the band running now, with the next change and every slot as attributes |
+| **Dynamic tariff** | `dynamic_buy_below_price` · `dynamic_sell_above_price` (only while the cube is in Dynamic mode) · `import_price_cube_tariff` · `export_price_cube_tariff` (off by default) |
+| **Eco (the app's estimates)** | `coal_saved_today` · `coal_saved_this_year` · `trees_planted_today` · `trees_planted_this_year` |
+| **Earnings + outages** | `earnings_yesterday` · `grid_outages_lifetime` · `off_grid_runtime_lifetime` |
+| **Diagnostics** | `system_status` · `signal_level` · `connection_type` · `firmware_version` · `comms_module_version` · `model` · `serial_number`, plus a few more hidden or off by default |
+
+There are also four binary sensors (`binary_sensor.ep_cube_…`): `online`, `fault`, `alert` and `firmware_auto_update`. What the status codes mean is in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 > [!TIP]
-> **Monthly + yearly rollups are cube-native** — they read the cube's own boundary-aware accounting via `queryDataElectricityV2 scope=2/3`. Don't drift if HA is down at month/year roll, unlike HA-side `utility_meter` helpers (which previous releases shipped as a workaround). If you've been using the helpers from `examples/ha_config/packages/ep_cube.yaml`, you can delete the `ep_cube_{solar,grid,backup}_{month,year}` entries — the integration provides them directly now.
+> **Monthly + yearly rollups are cube-native** — they read the cube's own boundary-aware accounting via `queryDataElectricityV2 scope=2/3`. Don't drift if HA is down at month/year roll, unlike HA-side `utility_meter` helpers (which previous releases shipped as a workaround).
 
 > [!NOTE]
-> **`backup_today` / `backup_yesterday` are install-dependent.** They count kWh delivered through the cube's backup-output terminal — *not* "loads that stayed up during an outage". If your installer wired the whole house through the backup terminal (common in the UK with a critical-loads panel), these sensors read as whole-house consumption. If only essential circuits are wired through the backup output, you'll see just fridge / lighting / router etc. Outage-resilience under UK G99/G100 regs requires a separate **EPS Gateway**; without one the cube refuses to supply via the backup terminal during an actual grid outage even though it meters kWh through it under normal grid-up operation.
+> **`backup_loads_today` / `backup_loads_yesterday` are install-dependent.** They count kWh delivered through the cube's backup-output terminal — *not* "loads that stayed up during an outage". If your installer wired the whole house through the backup terminal (common in the UK with a critical-loads panel), these sensors read as whole-house consumption. If only essential circuits are wired through the backup output, you'll see just fridge / lighting / router etc. Outage-resilience under UK G99/G100 regs requires a separate **EPS Gateway**; without one the cube refuses to supply via the backup terminal during an actual grid outage even though it meters kWh through it under normal grid-up operation.
+
+---
+
+## 🔧 Configure options
+
+Settings → *Devices & services* → *Canadian Solar EP Cube* → *Configure*:
+
+| Option | What it does |
+|--------|--------------|
+| **Force export mode** | How Predbat's export windows run. *TOU peak* (default) drains the battery to the house but never to the grid; *Dynamic tariff* really exports, stopping at Predbat's target |
+| **Force charge mode** | How Predbat's charge windows and `ep_cube.force_charge` run. *Time of use* (default) charges until the window ends; *Dynamic tariff* stops at the target; *Backup mode* also charges to the target (at least 50%), and is a workaround for cubes whose Dynamic charge is capped at about 1 kW |
+| **PV string names** | Optional names for the solar strings, such as *East roof*. Entity IDs and history don't change |
+| **Change the Dynamic tariff** | Pick the country, region, supplier and tariffs the cube uses in Dynamic mode, the same setting as in the EP Cube app |
+
+The *Dynamic tariff* modes need Dynamic tariff already set up in the EP Cube app.
 
 ---
 
@@ -159,14 +177,15 @@ Mode switching and reserve-SoC writes are exposed as **entities**, not services:
 
 ```
 select.ep_cube_operating_mode
-switch.ep_cube_allow_grid_charge
+switch.ep_cube_allow_charging_from_grid
+switch.ep_cube_daylight_saving_time
 number.ep_cube_self_consumption_reserve
 number.ep_cube_backup_reserve
 number.ep_cube_set_dynamic_buy_below_price
 number.ep_cube_set_dynamic_sell_above_price
 ```
 
-Call `select.select_option` / `number.set_value` from automations.
+Call `select.select_option` / `switch.turn_on` / `number.set_value` from automations. Some are available only in the mode they apply to: the two switches, for example, need Time of Use mode.
 
 The two **Dynamic price** numbers (p/kWh, 0 to 500) set the Dynamic tariff's buy-below and sell-above prices from Home Assistant, for people who set them by hand instead of through Predbat. They are available only while the cube is in Dynamic tariff mode, and not while a forced export or charge is running (the integration owns the prices then). Like the force services, a change is refused while Predbat is controlling the cube (its read-only switch off); the value stays readable. Two combinations are refused because they are exactly what a forced export writes and could be mistaken for one left over after a restart: a buy-below of 0 with a sell-above from 0 to 5. Use a buy-below of 0.01 or a sell-above above 5 instead. The reserve level for Dynamic mode is the existing `number.ep_cube_self_consumption_reserve`. You can also force a grid import or export by hand with them while the cube is in Dynamic mode: set sell-above to 0 (with buy-below above 0, for example 0.01) to export, or set both to 500 to import at any price and never sell. Unlike `force_export` and `force_charge` there is no timer, revert or watchdog, so remember to set them back; the charge stops at the cube's own Charging Limit SoC, which these numbers do not change.
 
@@ -176,13 +195,14 @@ The two **Dynamic price** numbers (p/kWh, 0 to 500) set the Dynamic tariff's buy
 
 The integration installs cleanly on a default HA setup. Two optional extras live in [`examples/ha_config/`](examples/ha_config/):
 
-- **`packages/ep_cube.yaml`** — Riemann daily kWh sensors (load / PV / signed grid import / signed grid export), `utility_meter` monthly + yearly rollups, and `input_number` charge / discharge rate entities.
+- **`packages/ep_cube.yaml`** — Riemann daily kWh sensors (load / PV / signed grid import / signed grid export), monthly + yearly battery charge and discharge totals, and `input_number` charge / discharge rate entities.
 - **`configuration.yaml`** — minimal example showing the `homeassistant.packages` block.
 
 | Use case | Need the package? |
 |----------|:-----------------:|
 | Running Predbat | ✅ Yes — `load_today` is a hard dependency; `charge_rate`/`discharge_rate` must be writable `input_number` entities |
-| Monthly/yearly history in Energy dashboard | ✅ Recommended |
+| Energy dashboard, or monthly / yearly solar and grid totals | ❌ No — built in |
+| Monthly / yearly battery charge and discharge totals | ✅ Yes |
 | Just install and view live sensors | ❌ No |
 
 **To install:** copy `examples/ha_config/` into your HA config directory (merging into any existing `configuration.yaml`), then restart HA.
@@ -199,7 +219,7 @@ The integration installs cleanly on a default HA setup. Two optional extras live
 | **Today** | Power / Battery / Prices charts (tabs) plus energy-cost and energy cards |
 | **Yesterday** | The same charts and cards for the previous day |
 | **Week** | The last 7 days, plus week-to-date energy and cost cards (needs the weekly package below) |
-| **Month** | Month-to-date energy and cost, with a chart of Octopus's billed bought / sold / net cost for each week of the calendar month (needs the same package; the net is shown with and without the standing charge) |
+| **Month** | Month-to-date energy and cost, with a chart and table of Octopus's billed bought / sold / net cost for each day, for this month and last month (needs the same package; the net is shown with and without the standing charge) |
 | **Control** | Operating-mode picker and mode-specific control cards that swap automatically when you change mode |
 
 **Install steps:**
@@ -235,7 +255,8 @@ The integration ships cube-native daily kWh sensors that wire straight into HA's
 | Solar production | `sensor.ep_cube_solar_today` |
 | Grid consumption | `sensor.ep_cube_grid_import_today` |
 | Return to grid | `sensor.ep_cube_grid_export_today` |
-| Home battery SoC | `sensor.ep_cube_battery_soc_kwh` |
+| Home battery: energy charged | `sensor.ep_cube_battery_charged_today` |
+| Home battery: energy discharged | `sensor.ep_cube_battery_discharged_today` |
 
 > [!TIP]
 > Prefer Riemann-integrated power-to-energy sensors instead? The optional [helper package](#-helper-config-optional) ships `sensor.ep_cube_import_today` / `sensor.ep_cube_export_today` derived from `sensor.ep_cube_grid_power`. Useful if you don't trust the cube's daily-counter midnight roll, or want sub-minute resolution.
@@ -253,7 +274,7 @@ The EP Cube has **no documented local API** — no Modbus, no MQTT. All control 
 
 One existing community integration exists ([Bobsilvio/epcube](https://github.com/Bobsilvio/epcube)) but carries no licence file, so it cannot legally be forked. This is a **clean-room build**.
 
-**The end goal:** working Octopus Agile tariff optimisation via [Predbat](https://github.com/springfall2008/batpred). Predbat operates on a rate-based, time-windowed contract; the EP Cube exposes a mode + TOU-schedule contract. This integration includes a **shim service layer** that translates between the two.
+**The original goal:** working Octopus Agile tariff optimisation via [Predbat](https://github.com/springfall2008/batpred). Predbat operates on a rate-based, time-windowed contract; the EP Cube exposes a mode + TOU-schedule contract. This integration includes a **shim service layer** that translates between the two.
 
 ### 🗺 Architecture
 
@@ -267,7 +288,7 @@ graph TB
         INT[ep_cube integration]
         SHIM[Predbat shim<br/>services.py]
         STATE[predbat_state.py]
-        SENS[26 sensors + control entities]
+        SENS[sensors + control entities]
     end
 
     subgraph Predbat ["📈 Predbat container"]
@@ -353,43 +374,9 @@ This stack uses **HA Container** (lightweight, no Supervisor). HA Container cann
 
 ---
 
-## 🛣 Roadmap
+## 🛣 Releases
 
-| Phase | Status | What |
-|-------|:------:|------|
-| 1 | ✅ | Mock cloud + HA integration skeleton + 9 sensors + DeviceInfo |
-| 2a | ✅ | Predbat shim: 7 services, baseline snapshot, idempotency, auto-revert |
-| 2b | ✅ | Predbat as `nipar44/predbat_addon` container, plan loop validated end-to-end |
-| 2b.1 | ✅ | Shim reads params from `predbat.best_charge_*` / `predbat.best_export_*` entities |
-| 2c | ✅ | Live Octopus Agile rates via public REST API (no Octopus account required) |
-| 2c+ | ✅ | Solcast PV forecast wired in (split E/W array) |
-| 3 | ✅ | Hardware reconciliation — live cloud bring-up against `monitoring-eu.epcube.com` |
-| 3.1 | ✅ | `charge_freeze` → mid-peak TOU slot; force-export gap documented; stable device name |
-| 3.2 | ✅ | Mobile-app Bearer-token auth replaces JSESSIONID-cookie paste |
-| 3.3 | ✅ | Animated power-flow Lovelace dashboard |
-| 3.4 | ✅ | Feature-parity vs Bobsilvio/epcube — control entities + daily kWh sensors + i18n |
-| 3.5 | ✅ | Bobsilvio-parity metrics expansion — 5 sensors + 4 `utility_meter` rollups |
-| **4** | ✅ | **HACS distribution** — first release [`v0.5.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v0.5.0) shipped 2026-05-28. 150-test pytest suite + CI matrix, demo-first README, curated release-notes workflow, brand assets self-hosted, helpers shipped. **HACS Default submission opened 2026-06-09 as [`hacs/default#8364`](https://github.com/hacs/default/pull/8364)** — all 11 bot checks green first try, awaiting maintainer merge. |
-| 4.1 | ✅ | **TOU schedule editor** — shipped in [`v0.6.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v0.6.0) → [`v0.7.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v0.7.0). Subsequently **removed in v1.0** — see below. |
-| **v1.0** | ✅ | **Opinionated Predbat bridge** — TOU editor card + `set_tou_schedule` service removed; HA Repair flow added that detects user-painted TOU slots while Predbat is installed and offers a one-click wipe. Predbat is the single source of truth for TOU. Manual TOU painting belongs in the EP Cube mobile app or [Bobsilvio/epcube](https://github.com/Bobsilvio/epcube). |
-| 4.2 (Tier 1+2) | ✅ | Cloud-stats expansion — `queryDataElectricityV2` shipped in [`v1.1.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.1.0) + [`v1.1.1`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.1.1): signed grid import/export, yesterday's energy quartet, 5-min stats coordinator, ghost-entity sweep on upgrade. Patch releases [`v1.1.2`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.1.2) (dashboard entity-id fix + backup-loads/EPS Gateway README clarification) + [`v1.1.3`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.1.3) (hassfest compliance — drop `predbat_inverter_mode` state translation block) shipped during HACS pre-submission smoke test. |
-| **v1.2** | ✅ | **Mislabel fix + cube-native rollups + instant tiles** — shipped 2026-06-10 in [`v1.2.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.2.0). 15 new sensors (4 derived %s + 8 cube-native monthly/yearly rollups + 3 instant-KPI tiles), self-consumption sensor renamed to self-sufficiency with `unique_id` preserved for back-compat, dashboard grows a "Right now" gauge stack, `utility_meter` helpers dropped from the example package in favour of cube-native rollups. Suite 178 → 216. |
-| **v1.3** | ✅ | **Dashboard refresh + signed grid net** — shipped 2026-06-12 in [`v1.3.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.3.0). Dashboard restructured into three tabs (Now / Today / Control); Now-tab swaps SC/SS instant % gauges (low signal — both pin at 100% most of the day) for live Solar/Battery/Grid power gauges in W; Today-tab grows a signed Grid gauge + matching yesterday row using 2 new derived sensors (`grid_net_today` + `grid_net_yesterday`). SC + SS today/yesterday return `0.0` instead of `unknown` below the jitter floor (fixes "Entity is non-numeric" overlay every morning). Unified colour palette: HA Energy Dashboard's purple-out / blue-in across both signed gauges + Material green for renewables. Suite 216 → 223. |
-| 4+ | ⏸️ | [HomeAssistant-OctopusEnergy](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) — half-hourly smart-meter consumption replaces Riemann `load_today`. Gated on Octopus Home Mini arrival. |
-| **v1.4** | ✅ | **Forced export and charge via Dynamic Tariff** — opt-in Dynamic-mode export and charge windows for Predbat (low sell-above, Reserve SoC from the plan, two-step revert, watchdog), the `switchMode` HTTP 500 fix, tariff selection from Home Assistant, per-string PV sensors, the *Reserve (your setting)* sensor, resilience to brief cloud errors, and the redesigned Now / Today / Yesterday / Week dashboard. See [release notes](docs/RELEASE_NOTES_v1.4.0.md). |
-| **v1.5** | ✅ | **EV charger sensors + a dashboard that reconciles with your bill** — EV charger power and EV charger today (only when the cube reports a charger) and a house load that includes the car, contributed by [Eric Fisher](https://github.com/eafisher11); a Month tab with a daily billed-cost chart that matches Octopus's own page; estimates until each day is billed; solar-used-at-home rings everywhere; and a weekly package that adds up finished days instead of a utility meter that over-counted. See [release notes](docs/RELEASE_NOTES_v1.5.0.md). |
-| **v1.6** | ✅ | Battery charged / discharged today counters survive a restart ([#3](https://github.com/SkiLtY/ha-ep-cube/issues/3)), plus eco metrics ([#10](https://github.com/SkiLtY/ha-ep-cube/issues/10)) and read-only Dynamic tariff threshold sensors ([#11](https://github.com/SkiLtY/ha-ep-cube/issues/11)). |
-| **v1.7** | ✅ | **Control without Predbat, and lifetime totals** — shipped 2026-11-03 in [`v1.7.0`](https://github.com/SkiLtY/ha-ep-cube/releases/tag/v1.7.0). Force-export and force-charge services ([#13](https://github.com/SkiLtY/ha-ep-cube/issues/13), [#14](https://github.com/SkiLtY/ha-ep-cube/issues/14)) that step aside while Predbat is in charge, Dynamic buy-below and sell-above number entities ([#12](https://github.com/SkiLtY/ha-ep-cube/issues/12)), a fixed-hours export example ([#15](https://github.com/SkiLtY/ha-ep-cube/issues/15)) and lifetime energy totals that survive restarts ([#9](https://github.com/SkiLtY/ha-ep-cube/issues/9)). |
-| **v1.8** | ✅ | **Backup mode as a force charge option** — a workaround for a cube whose Dynamic-tariff grid charge is capped at about 1 kW. Choose *Backup mode* under Configure → Force charge mode. A charge window then writes Backup mode with the Backup reserve set to Predbat's target. Also, `charge_start` follows Predbat's plan curve instead of a stale published window. See [release notes](docs/RELEASE_NOTES_v1.8.0.md). |
-| **v1.8.1** | ✅ | **Time of Use schedule sensor** — read-only `sensor.ep_cube_tou_schedule` shows which band is running now, the next change and every slot the cube holds ([#26](https://github.com/SkiLtY/ha-ep-cube/issues/26)). See [release notes](docs/RELEASE_NOTES_v1.8.1.md). |
-| **v1.8.2** | ✅ | **Retry a failed revert** — the `charge_stop` and `discharge_stop` services now arm a bounded retry when restoring the cube's mode fails, as the end-of-window timer already did. See [release notes](docs/RELEASE_NOTES_v1.8.2.md). |
-| **v1.8.3** | ✅ | **TOU schedule sensor fixes** — no more one-minute `none` at midnight when the app ends the day at 23:59, and new `work_days`, `non_work_days` and `today` attributes ([#26](https://github.com/SkiLtY/ha-ep-cube/issues/26)). Also a price-triggered export example package for owners without Predbat. See [release notes](docs/RELEASE_NOTES_v1.8.3.md). |
-| **v1.8.4** | ✅ | **Download diagnostics** — the device page can now download the cube's raw Time of Use settings, with your login and serial numbers removed, for bug reports ([#27](https://github.com/SkiLtY/ha-ep-cube/issues/27)). See [release notes](docs/RELEASE_NOTES_v1.8.4.md). |
-| **v1.8.5** | ✅ | **Forced charge and discharge slots are kept** — on firmware V1.3.8, slots added in the app are no longer deleted when the integration returns the cube to Time of Use, and `sensor.ep_cube_tou_schedule` lists them in `forced_periods` ([#27](https://github.com/SkiLtY/ha-ep-cube/issues/27)). See [release notes](docs/RELEASE_NOTES_v1.8.5.md). |
-| **v1.8.6** | ✅ | **Clearer message when Predbat isn't reporting** — the force services now say Predbat isn't reporting (and to check it's running) instead of "Predbat is controlling this cube" when its read-only switch is missing or unavailable ([#28](https://github.com/SkiLtY/ha-ep-cube/issues/28)). See [release notes](docs/RELEASE_NOTES_v1.8.6.md). |
-| **v1.8.7** | ✅ | **No blocking-call warning from Download diagnostics** — the diagnostics file takes the version from Home Assistant instead of reading `manifest.json` inside the event loop. See [release notes](docs/RELEASE_NOTES_v1.8.7.md). |
-
-The full backlog, including the dashboard and Predbat-history ideas, is in the [issues](https://github.com/SkiLtY/ha-ep-cube/issues).
+What changed in each version is on the [releases page](https://github.com/SkiLtY/ha-ep-cube/releases). Bug reports and ideas are welcome in the [issues](https://github.com/SkiLtY/ha-ep-cube/issues).
 
 ---
 

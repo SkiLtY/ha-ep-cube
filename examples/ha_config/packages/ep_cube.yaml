@@ -131,16 +131,16 @@ utility_meter:
   # utility_meter if you want a "since this entity was added" lifetime
   # counter.
   ep_cube_battery_charge_month:
-    source: sensor.ep_cube_battery_charge_today
+    source: sensor.ep_cube_battery_charged_today
     cycle: monthly
   ep_cube_battery_charge_year:
-    source: sensor.ep_cube_battery_charge_today
+    source: sensor.ep_cube_battery_charged_today
     cycle: yearly
   ep_cube_battery_discharge_month:
-    source: sensor.ep_cube_battery_discharge_today
+    source: sensor.ep_cube_battery_discharged_today
     cycle: monthly
   ep_cube_battery_discharge_year:
-    source: sensor.ep_cube_battery_discharge_today
+    source: sensor.ep_cube_battery_discharged_today
     cycle: yearly
 
 # Writable charge/discharge rate targets that Predbat owns.
