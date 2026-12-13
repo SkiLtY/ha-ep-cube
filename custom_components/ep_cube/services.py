@@ -87,6 +87,7 @@ from .const import (
     OPERATING_MODE_SELF_CONSUMPTION,
     OPERATING_MODE_TOU,
     OVERRIDE_TARGET_TOLERANCE_PCT,
+    PLAN_CHARGE_MIN_CONTINUE_MINUTES,
     SHIM_PRICE_MID_PEAK,
     SHIM_PRICE_OFF_PEAK,
     SHIM_PRICE_PEAK,
@@ -99,8 +100,10 @@ from .const import (
 from .predbat_state import (
     PredbatPlan,
     PredbatStateError,
+    charge_from_plan,
     describe,
     ensure_predbat_not_in_control,
+    predbat_controls_cube,
     read_plan,
 )
 
@@ -621,7 +624,20 @@ class PredbatShim:
     # ------------------------------------------------------------------
     # Public service handlers
     # ------------------------------------------------------------------
-    async def charge_start(self, end_time: datetime, target_soc_pct: float) -> None:
+    async def charge_start(
+        self, end_time: datetime, target_soc_pct: float, *, from_plan: bool = False
+    ) -> None:
+        """Force grid charge until end_time, in the way the force charge mode says.
+
+        `from_plan` marks a charge taken from Predbat's plan: when it reaches its
+        end, the revert timer asks the plan again before stopping (see
+        `_continue_plan_charge`)."""
+        await self._charge_start_any(end_time, target_soc_pct)
+        override = self._active_override
+        if override is not None and override.get("kind") == KIND_CHARGE:
+            override["from_plan"] = from_plan
+
+    async def _charge_start_any(self, end_time: datetime, target_soc_pct: float) -> None:
         """Force grid charge until end_time. target_soc_pct is informational —
         the cloud's TOU model has no per-slot SoC target; the inverter uses
         the tier prices to optimise.
@@ -1630,6 +1646,45 @@ class PredbatShim:
             _LOGGER.error("dynamic export watchdog: forced revert FAILED (%s)", err)
             self._schedule_revert_retry()
 
+    async def _continue_plan_charge(self) -> bool:
+        """At the end of a charge taken from Predbat's plan: carry on if the plan
+        still charges now. True when the charge was carried on.
+
+        Predbat calls `charge_start` once and skips the repeat while its own charge
+        window is unchanged, so a charge that ends at a dip in the plan is never
+        restarted when a later plan drops the dip (13 Dec 2026: the plan at 00:30
+        paused at 60% from 01:30, the 01:05 plan charged on to 05:30, and the
+        battery stopped at 54%). Anything that cannot be told (Predbat not in
+        control, no plan, no charge running now, an error) ends the charge."""
+        override = self._active_override
+        if not override or override.get("kind") != KIND_CHARGE or not override.get("from_plan"):
+            return False
+        if not predbat_controls_cube(self.hass):
+            return False
+        now = dt_util.utcnow()
+        try:
+            request = charge_from_plan(read_plan(self.hass, now))
+        except PredbatStateError as err:
+            _LOGGER.warning("charge end: cannot read Predbat's plan (%s) - ending the charge", err)
+            return False
+        if request is None:
+            return False
+        end_time, target_soc_pct = request
+        if end_time <= now + timedelta(minutes=PLAN_CHARGE_MIN_CONTINUE_MINUTES):
+            return False
+        _LOGGER.info(
+            "charge end: Predbat's plan still charges now - carrying on until %s (target %.0f%%)",
+            end_time.isoformat(), target_soc_pct,
+        )
+        try:
+            await self.charge_start(
+                end_time=end_time, target_soc_pct=target_soc_pct, from_plan=True
+            )
+        except EPCubeError as err:
+            _LOGGER.error("charge end: carrying on failed (%s) - ending the charge", err)
+            return False
+        return True
+
     def _schedule_revert(self, end_time: datetime) -> None:
         """Schedule a one-shot revert at end_time. Replaces any prior schedule."""
         self._cancel_revert()
@@ -1647,11 +1702,13 @@ class PredbatShim:
             self._retry_unsub = None
 
     async def _on_revert_timer(self, _now: datetime) -> None:
-        _LOGGER.info("revert timer fired — restoring baseline")
         if self._revert_unsub is not None:
             # Cancel (not just forget) the handle — see _on_watchdog.
             self._revert_unsub()
             self._revert_unsub = None
+        if await self._continue_plan_charge():
+            return
+        _LOGGER.info("revert timer fired — restoring baseline")
         try:
             await self._revert_to_baseline()
         except EPCubeError:
@@ -1707,40 +1764,22 @@ async def async_register_services(hass: HomeAssistant) -> None:
                 plan.charge_enabled, plan.charge_window,
             )
             return
-        target_soc_pct = float(plan.charge_limit_pct if plan.charge_limit_pct is not None else 100)
-        end_time = plan.charge_window.end
-        # best_charge_end is only the end of the next plan slot; run on to the end
-        # of the back-to-back charge slots, or the cube reverts mid-charge while
-        # Predbat (which sees one window and skips the repeat call) says Charging.
-        if plan.charge_run_end is not None and plan.charge_run_end > end_time:
-            _LOGGER.debug(
-                "charge_start: plan slot ends %s, charge run ends %s (limit %s%%)",
-                end_time.isoformat(), plan.charge_run_end.isoformat(),
-                plan.charge_run_limit_pct,
-            )
-            end_time = plan.charge_run_end
-            if plan.charge_run_limit_pct is not None:
-                target_soc_pct = float(plan.charge_run_limit_pct)
-        # Start only a charge the plan has running now, and never past its end. The
-        # published window can be a stale one (10 Nov 2026: 01:00 to 13:30 while the
-        # plan charged only to 05:30), which would run a grid charge for hours.
-        # Cannot tell (no curve) is treated like no charge: do nothing.
-        hold_end = plan.charge_hold_end
-        if hold_end is None:
+        request = charge_from_plan(plan)
+        if request is None:
             _LOGGER.info(
                 "charge_start: the plan has no charge running now - not starting one "
                 "(published window %s)",
                 plan.charge_window,
             )
             return
-        if hold_end < end_time:
+        end_time, target_soc_pct = request
+        if end_time < plan.charge_window.end:
             _LOGGER.info(
                 "charge_start: the plan's charge ends %s, before the published window "
                 "end %s - using the plan's end",
-                hold_end.isoformat(), end_time.isoformat(),
+                end_time.isoformat(), plan.charge_window.end.isoformat(),
             )
-            end_time = hold_end
-        await shim.charge_start(end_time=end_time, target_soc_pct=target_soc_pct)
+        await shim.charge_start(end_time=end_time, target_soc_pct=target_soc_pct, from_plan=True)
 
     async def handle_charge_stop(call: ServiceCall) -> None:
         await _resolve_shim(call).charge_stop()

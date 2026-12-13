@@ -198,6 +198,10 @@ DEFAULT_SELF_CONSUMPTION_RESERVE_PCT = 20
 # of the new target is left alone, because each rewrite is a cloud write that can fail. The
 # difference is measured from the value last written, so a slow drift still gets through.
 OVERRIDE_TARGET_TOLERANCE_PCT = 2
+# A charge taken from Predbat's plan that reaches its end is carried on when the plan
+# still charges now (Predbat does not repeat a charge_start it has already sent).
+# Less than this much charge left is not worth a cloud write: the charge ends.
+PLAN_CHARGE_MIN_CONTINUE_MINUTES = 1
 
 DYNAMIC_REVERT_WATCHDOG_MINUTES = 5
 DYNAMIC_REVERT_RETRY_SECONDS = 60

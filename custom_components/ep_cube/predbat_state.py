@@ -128,6 +128,33 @@ def read_plan(hass: HomeAssistant, now: datetime | None = None) -> PredbatPlan:
     )
 
 
+def charge_from_plan(plan: PredbatPlan) -> tuple[datetime, float] | None:
+    """The (end, target %) of the charge the plan has running now, or None.
+
+    Used both when Predbat calls `charge_start` and when a charge the integration
+    started reaches its end while Predbat still wants to charge (Predbat skips a
+    call it has already made, so it never sends `charge_start` again).
+
+    `best_charge_end` is only the end of the next plan slot, so the run carries on
+    over back-to-back charge slots (`charge_run_end`). A charge is only started
+    inside one the plan really has running now, and never past its end: the
+    published window can be a stale one (10 Nov 2026: 01:00 to 13:30 while the plan
+    charged only to 05:30). Cannot tell (no curve) gives None: do nothing.
+    """
+    if not plan.charge_enabled or plan.charge_window is None:
+        return None
+    hold_end = plan.charge_hold_end
+    if hold_end is None:
+        return None
+    target = float(plan.charge_limit_pct if plan.charge_limit_pct is not None else 100)
+    end = plan.charge_window.end
+    if plan.charge_run_end is not None and plan.charge_run_end > end:
+        end = plan.charge_run_end
+        if plan.charge_run_limit_pct is not None:
+            target = float(plan.charge_run_limit_pct)
+    return min(end, hold_end), target
+
+
 def _charge_run(
     hass: HomeAssistant, window: PredbatWindow
 ) -> tuple[datetime | None, int | None]:
