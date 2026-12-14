@@ -124,6 +124,95 @@ force_charge_stop:
       selector:
         text:
 
+set_forced_slot:
+  name: Add a forced charge or discharge slot
+  description: Adds a forced charge or forced discharge slot to the cube's Time of Use schedule (firmware V1.3.8 or later). A charge slot charges from the grid at the set power until the battery reaches the SoC; a discharge slot exports at the set power down to the SoC. Slots repeat every day in the chosen day group and only run while the cube is in Time of Use mode. The slot must start and end on the same day and must not overlap anything already in the schedule. To save it, the cube is put in Time of Use mode for a moment and then back in the mode it was in (the cloud only saves the schedule in Time of Use mode). It is refused while Predbat is controlling the cube (its read-only switch is off).
+  fields:
+    type:
+      name: Type
+      required: true
+      selector:
+        select:
+          options:
+            - charge
+            - discharge
+    start:
+      name: Start
+      required: true
+      selector:
+        time:
+    end:
+      name: End
+      required: true
+      selector:
+        time:
+    soc:
+      name: Stop at SoC (%)
+      required: true
+      description: A charge stops when the battery reaches this; a discharge stops when it falls to this.
+      selector:
+        number:
+          min: 5
+          max: 100
+          unit_of_measurement: "%"
+    power_kw:
+      name: Power (kW)
+      required: true
+      selector:
+        number:
+          min: 0.1
+          max: 7.6
+          step: 0.1
+          unit_of_measurement: kW
+    days:
+      name: Days
+      required: false
+      default: all
+      description: Work days, non-work days, or both (the cube's own day groups).
+      selector:
+        select:
+          options:
+            - all
+            - work_days
+            - non_work_days
+    device_id:
+      name: Device ID
+      required: false
+      description: Cube devId - only required if multiple EP Cubes are configured.
+      selector:
+        text:
+
+clear_forced_slots:
+  name: Clear forced charge and discharge slots
+  description: Removes forced charge and/or forced discharge slots from the cube's Time of Use schedule. The off-peak, mid-peak and peak bands are left alone. Like adding a slot, it puts the cube in Time of Use mode for a moment and then back, and it is refused while Predbat is controlling the cube.
+  fields:
+    type:
+      name: Type
+      required: false
+      default: all
+      selector:
+        select:
+          options:
+            - all
+            - charge
+            - discharge
+    days:
+      name: Days
+      required: false
+      default: all
+      selector:
+        select:
+          options:
+            - all
+            - work_days
+            - non_work_days
+    device_id:
+      name: Device ID
+      required: false
+      description: Cube devId - only required if multiple EP Cubes are configured.
+      selector:
+        text:
+
 # Diagnostic — bypasses Predbat plan reading
 debug_freeze:
   name: Debug — freeze for N minutes

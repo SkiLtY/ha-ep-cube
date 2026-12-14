@@ -52,13 +52,16 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_call_later, async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
 from .api import (
+    FORCED_SLOT_KEYS,
     EPCubeClient,
     EPCubeError,
+    WriteVerificationError,
     build_slot,
     payload_from_switch_mode_read,
 )
@@ -97,6 +100,20 @@ from .const import (
     WORK_STATUS_SELF_CONSUMPTION,
     WORK_STATUS_TOU,
 )
+from .forced_slots import (
+    DAYS_ALL,
+    DAYS_NON_WORK,
+    DAYS_WORK,
+    KIND_ALL,
+    MAX_POWER_KW,
+    MAX_SOC,
+    MIN_SOC,
+    ForcedSlotError,
+    add_slot,
+    clear_slots,
+    flat_lists,
+    mismatches,
+)
 from .predbat_state import (
     PredbatPlan,
     PredbatStateError,
@@ -106,6 +123,7 @@ from .predbat_state import (
     predbat_controls_cube,
     read_plan,
 )
+from .tou_schedule import FORCED_CHARGE, FORCED_DISCHARGE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +143,8 @@ SERVICE_FORCE_CHARGE_STOP = "force_charge_stop"
 SERVICE_DEBUG_DYNAMIC_CHARGE = "debug_dynamic_charge"
 SERVICE_DEBUG_PROBE = "debug_probe"
 SERVICE_DEBUG_PROBE_WRITE = "debug_probe_write"
+SERVICE_SET_FORCED_SLOT = "set_forced_slot"
+SERVICE_CLEAR_FORCED_SLOTS = "clear_forced_slots"
 
 # Override kinds
 KIND_CHARGE = "charge"
@@ -139,6 +159,35 @@ FORCE_CHARGE_MAX_MINUTES = 240
 # Predbat shim services accept only an optional device_id. Window/SoC/rate
 # parameters come from the Predbat dummy entities (see predbat_state.py).
 SHIM_SCHEMA = vol.Schema({vol.Optional("device_id"): cv.string})
+
+# set_forced_slot / clear_forced_slots: the Time of Use forced charge and forced
+# discharge slots of firmware V1.3.8 (see forced_slots.py). The service names the
+# type "charge" / "discharge"; the schedule module calls them forced_charge /
+# forced_discharge.
+FORCED_SLOT_TYPES = {"charge": FORCED_CHARGE, "discharge": FORCED_DISCHARGE}
+FORCED_SLOT_DAYS = (DAYS_ALL, DAYS_WORK, DAYS_NON_WORK)
+
+SET_FORCED_SLOT_SCHEMA = vol.Schema(
+    {
+        vol.Optional("device_id"): cv.string,
+        vol.Required("type"): vol.In(tuple(FORCED_SLOT_TYPES)),
+        vol.Required("start"): cv.time,
+        vol.Required("end"): cv.time,
+        vol.Required("soc"): vol.All(vol.Coerce(int), vol.Range(min=MIN_SOC, max=MAX_SOC)),
+        vol.Required("power_kw"): vol.All(
+            vol.Coerce(float), vol.Range(min=0.1, max=MAX_POWER_KW)
+        ),
+        vol.Optional("days", default=DAYS_ALL): vol.In(FORCED_SLOT_DAYS),
+    }
+)
+
+CLEAR_FORCED_SLOTS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("device_id"): cv.string,
+        vol.Optional("type", default=KIND_ALL): vol.In((KIND_ALL, *FORCED_SLOT_TYPES)),
+        vol.Optional("days", default=DAYS_ALL): vol.In(FORCED_SLOT_DAYS),
+    }
+)
 
 # debug_freeze bypasses read_plan — takes a duration directly. Diagnostic
 # tool for manually exercising the shim against the live cube.
@@ -1197,6 +1246,86 @@ class PredbatShim:
         self._cancel_watchdog()
         self._cancel_charge_check()
 
+    # ------------------------------------------------------------------
+    # Time of Use forced slots (firmware V1.3.8)
+    # ------------------------------------------------------------------
+    async def write_forced_slots(
+        self, build: Any, *, what: str
+    ) -> dict[str, dict[str, Any]]:
+        """Read the cube, let `build(live)` work out the new schedule objects
+        (weekdaySchedule and the rest; see forced_slots.py), and write them with
+        everything else as it is.
+
+        The cloud only saves the schedule when the write puts the cube in Time of
+        Use mode; with any other mode it answers "Success" and keeps the old slots
+        (live tests, 13-14 Dec 2026). So the schedule goes in a TOU write, and a
+        cube that was in another mode is switched straight back, which keeps the
+        slots. The switch back runs even if the TOU write fails. The app sends
+        only the schedule objects, never the flat forced lists, so those are left
+        out of the TOU body. `build` returning {} means nothing to change and
+        nothing is written. The baseline's flat lists are patched to match, so a
+        revert at the end of an override doesn't carry old ones.
+        """
+        live = await self.client.get_switch_mode()
+        schedules = build(live)
+        if not schedules:
+            _LOGGER.info("%s: nothing to change", what)
+            return schedules
+        mode = str(live.get("workStatus") or WORK_STATUS_SELF_CONSUMPTION)
+        payload = payload_from_switch_mode_read(
+            self.client.dev_id, live, overrides={**schedules, "workStatus": WORK_STATUS_TOU}
+        )
+        for key in FORCED_SLOT_KEYS:
+            payload.pop(key, None)
+        try:
+            readback = await self.client.switch_mode(payload)
+        finally:
+            if mode != WORK_STATUS_TOU:
+                readback_back = await self._switch_back_after_forced_write(mode, what)
+        wrong = mismatches(schedules, readback)
+        if wrong:
+            raise WriteVerificationError(
+                "forced slots not reflected in read-back: " + "; ".join(wrong)
+            )
+        if mode != WORK_STATUS_TOU:
+            lost = mismatches(schedules, readback_back)
+            if lost:
+                raise WriteVerificationError(
+                    "forced slots changed when switching back to the previous mode: "
+                    + "; ".join(lost)
+                )
+        for key, value in flat_lists(schedules).items():
+            self.patch_baseline(key, value)
+        _LOGGER.info("%s: done, forced slots now %s", what, flat_lists(schedules))
+        if mode != WORK_STATUS_TOU:
+            _LOGGER.info(
+                "%s: the cube is not in Time of Use mode, so forced slots won't run until it is",
+                what,
+            )
+        if self.status_coordinator is not None:
+            await self.status_coordinator.async_request_refresh()
+        return schedules
+
+    async def _switch_back_after_forced_write(self, mode: str, what: str) -> dict[str, Any]:
+        """Put the cube back in `mode` after a forced-slot write left it in TOU.
+
+        Built from a fresh read, so the body carries the schedule as the cloud now
+        holds it, with every other setting as it was."""
+        state = await self.client.get_switch_mode()
+        payload = payload_from_switch_mode_read(
+            self.client.dev_id, state, overrides={"workStatus": mode}
+        )
+        try:
+            readback = await self.client.switch_mode(payload)
+        except EPCubeError:
+            _LOGGER.error(
+                "%s: could not switch the cube back to mode %s after saving the "
+                "schedule; it may be left in Time of Use mode", what, mode,
+            )
+            raise
+        _LOGGER.info("%s: switched the cube back to mode %s", what, mode)
+        return readback
+
     def patch_baseline(self, field: str, value: Any) -> None:
         """Update a single field in the captured baseline.
 
@@ -1932,6 +2061,50 @@ async def async_register_services(hass: HomeAssistant) -> None:
             "selfConsumptioinReserveSoc", "backupPowerReserveSoc")}
         return result
 
+    async def handle_set_forced_slot(call: ServiceCall) -> None:
+        ensure_predbat_not_in_control(hass, "a forced slot")
+        shim = _resolve_shim(call)
+        kind = FORCED_SLOT_TYPES[call.data["type"]]
+        start, end = call.data["start"], call.data["end"]
+        soc, power = int(call.data["soc"]), float(call.data["power_kw"])
+        days = call.data["days"]
+        warned: list[str] = []
+
+        def build(live: dict[str, Any]) -> dict[str, list[str]]:
+            if kind == FORCED_DISCHARGE and str(live.get("sellingEnable", "1")) in ("0", "False"):
+                warned.append("export")
+            return add_slot(
+                live, kind=kind, days=days, start=start, end=end, soc=soc, power_kw=power
+            )
+
+        try:
+            await shim.write_forced_slots(build, what=f"set_forced_slot ({call.data['type']})")
+        except ForcedSlotError as err:
+            raise vol.Invalid(str(err)) from err
+        except EPCubeError as err:
+            raise HomeAssistantError(f"could not write the forced slot: {err}") from err
+        if warned:
+            _LOGGER.warning(
+                "set_forced_slot: export is switched off on the cube, so a forced "
+                "discharge can only cover the house, not export"
+            )
+
+    async def handle_clear_forced_slots(call: ServiceCall) -> None:
+        # Saving the schedule switches the cube to TOU for a moment, which would
+        # upset a Predbat charge or export, so this waits for Predbat too.
+        ensure_predbat_not_in_control(hass, "clearing forced slots")
+        shim = _resolve_shim(call)
+        kind = call.data["type"]
+        kind = FORCED_SLOT_TYPES.get(kind, kind)
+        days = call.data["days"]
+        try:
+            await shim.write_forced_slots(
+                lambda live: clear_slots(live, kind=kind, days=days),
+                what="clear_forced_slots",
+            )
+        except EPCubeError as err:
+            raise HomeAssistantError(f"could not clear the forced slots: {err}") from err
+
     hass.services.async_register(DOMAIN, SERVICE_CHARGE_START, handle_charge_start, schema=SHIM_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_CHARGE_STOP, handle_charge_stop, schema=SHIM_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_DISCHARGE_START, handle_discharge_start, schema=SHIM_SCHEMA)
@@ -1961,6 +2134,15 @@ async def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN, SERVICE_FORCE_CHARGE_STOP, handle_force_charge_stop, schema=SHIM_SCHEMA
     )
     hass.services.async_register(
+        DOMAIN, SERVICE_SET_FORCED_SLOT, handle_set_forced_slot, schema=SET_FORCED_SLOT_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CLEAR_FORCED_SLOTS,
+        handle_clear_forced_slots,
+        schema=CLEAR_FORCED_SLOTS_SCHEMA,
+    )
+    hass.services.async_register(
         DOMAIN,
         SERVICE_DEBUG_PROBE_WRITE,
         handle_debug_probe_write,
@@ -1978,6 +2160,8 @@ async def async_register_services(hass: HomeAssistant) -> None:
 
 def async_unregister_services(hass: HomeAssistant) -> None:
     for service in (
+        SERVICE_SET_FORCED_SLOT,
+        SERVICE_CLEAR_FORCED_SLOTS,
         SERVICE_FORCE_EXPORT,
         SERVICE_FORCE_EXPORT_STOP,
         SERVICE_FORCE_CHARGE,
